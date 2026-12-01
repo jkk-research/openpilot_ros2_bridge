@@ -7,6 +7,7 @@ the launch with start_control:=true) passes it on to joystickd, which turns it i
 """
 
 import math
+import random
 import sys
 import threading
 import time
@@ -27,6 +28,47 @@ MAX_ACCEL = 4.0
 # Longest control_timeout: the newest command is re-sent until then, which also keeps joystickd's own 0.2 s reset
 # from acting, so a dead node's last command must not last long
 MAX_TIMEOUT = 0.5
+# The relay on the Comma drops commands that arrive late, measured against the fastest delivery of this sender's
+# session. It starts over with a new session, which starts when this node starts and after the PC slept, because
+# then the PC's clock may have jumped. The session ID goes in testJoystick.buttons after buttons[0].
+SESSION_BITS = 64
+WOKE_UP = 0.01  # s asleep that start a new session; less is too little to matter to the relay
+
+
+def clock_ns():
+    # For logMonoTime, which the relay compares with its own clock: CLOCK_MONOTONIC_RAW, because NTP speeds
+    # CLOCK_MONOTONIC up or slows it down while it corrects the time, chrony by up to 8 %, which would look like a
+    # delay that grows
+    return time.clock_gettime_ns(time.CLOCK_MONOTONIC_RAW)
+
+
+def slept_ns():
+    # How long the PC has slept since it booted: CLOCK_BOOTTIME counts that time, CLOCK_MONOTONIC(_RAW) doesn't.
+    # Read in this order, it comes out too low by however long this thread was interrupted in between, never high.
+    if not hasattr(time, 'CLOCK_BOOTTIME'):
+        return 0  # macOS, where CLOCK_MONOTONIC_RAW goes on while the computer sleeps
+    return time.clock_gettime_ns(time.CLOCK_BOOTTIME) - time.clock_gettime_ns(time.CLOCK_MONOTONIC)
+
+
+class Session:
+    """The session ID for testJoystick.buttons: new when the node starts and whenever the PC woke up from sleep."""
+
+    def __init__(self):
+        self.slept = self.slept_at_start = slept_ns()
+        self.buttons = self.new()
+
+    @staticmethod
+    def new():
+        # openpilot 0.9.5 to 0.9.7 read buttons[0] and fail without it, and True cancels the cruise control.
+        # Nothing in openpilot reads the ones after it.
+        return [False] + [random.getrandbits(1) == 1 for _ in range(SESSION_BITS)]
+
+    def update(self):
+        self.slept = max(self.slept, slept_ns())  # a reading can be too low, never too high (see slept_ns)
+        if self.slept - self.slept_at_start > WOKE_UP * 1e9:
+            self.slept_at_start = self.slept
+            self.buttons = self.new()
+        return self.buttons
 
 
 def bridge_port(endpoint):
@@ -68,6 +110,7 @@ class OpenPilotJoystickSender(Node):
         self.last_start_log = -math.inf
         self.last_stop_log = -math.inf
         self.last_rejected = -math.inf
+        self.session = Session()
 
         self.zmq_context = zmq.Context()
         self.sock = self.zmq_context.socket(zmq.PUB)
@@ -110,9 +153,9 @@ class OpenPilotJoystickSender(Node):
             fresh = age <= self.timeout
             axes = self.axes if fresh else (0.0, 0.0)
         self.report(fresh, age, now)
-        # openpilot 0.9.5 to 0.9.7 read buttons[0] and fail without it; joystickd ignores it
+        # The buttons carry the session ID (see Session); joystickd ignores them
         event = log.Event.new_message(
-            logMonoTime=time.monotonic_ns(), valid=True, testJoystick={'axes': list(axes), 'buttons': [False]}
+            logMonoTime=clock_ns(), valid=True, testJoystick={'axes': list(axes), 'buttons': self.session.update()}
         )
         try:
             self.sock.send(event.to_bytes(), zmq.NOBLOCK)

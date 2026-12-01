@@ -4,7 +4,9 @@
 The bridge launch copies it to the Comma and runs it there over SSH with openpilot's own Python
 (start_control:=true; scripts/start_comma_joystick_relay.sh). While it runs, it:
 - receives testJoystick from the PC over ZMQ, on the port openpilot's cereal bridge uses for it, checks it and
-  publishes it to joystickd. Commands that arrive late, such as a backlog after a Wi-Fi stall, are dropped.
+  publishes it to joystickd. Commands that arrive more than 0.1 s later than the fastest one of the PC sender's
+  session are dropped for as long as that lasts, such as a backlog after a Wi-Fi stall or a delay that went up and
+  stays up (see Freshness). joystickd then gets nothing, and zeroes the axes after 0.2 s.
 - turns on openpilot's joystick mode (the JoystickDebugMode param) for the next drive, only while the car has been
   off for a few seconds and the PC's sender is running. The sender transmits at 100 Hz even without commands, so
   that stream shows it's alive. Without it for 5 s while the car is off, joystick mode is turned off again.
@@ -32,8 +34,9 @@ MARKER = '/tmp/openpilot_ros2_joystick_relay.armed'
 CAR_OFF_SETTLE = 3.0  # s with the car off before turning joystick mode on; a manager restart reads offroad briefly
 PC_ALIVE = 1.0  # s since the PC's last message for joystick mode to be turned on
 PC_GONE = 5.0  # s without the PC, with the car off, before joystick mode is turned off again
-MAX_LATE = 0.1  # s later than the fastest delivery seen before a command is dropped
-CLOCK_DRIFT = 1e-3  # s/s the reference may drift, far more than real clocks do, far less than a backlog
+MAX_LATE = 0.1  # s later than the fastest delivery of the sender's session before a command is dropped
+CLOCK_DRIFT = 1e-3  # s/s the reference may rise: far more than real clocks drift, far less than a backlog grows
+SESSION_BITS = 64  # the sender's session ID, in testJoystick.buttons after buttons[0]
 
 
 def bridge_port(endpoint):
@@ -79,30 +82,45 @@ def stop_previous_relay():
         fh.write(str(os.getpid()))
 
 
+def clock_ns():
+    # The sender stamps its messages with CLOCK_MONOTONIC_RAW too. NTP speeds CLOCK_MONOTONIC up or slows it down
+    # while it corrects the time, chrony by up to 8 %, which would look like a delay that grows.
+    return time.clock_gettime_ns(time.CLOCK_MONOTONIC_RAW)
+
+
+def session_of(buttons):
+    """The sender's session ID, or None from a sender that doesn't send one, such as an older version."""
+    return tuple(buttons[1:]) if len(buttons) == 1 + SESSION_BITS else None
+
+
+def command_of(event):
+    """The axes, the session and the delay in ns of a message from the PC; no axes if it isn't testJoystick."""
+    if event.which() != SERVICE:
+        return [], None, 0
+    joystick = event.testJoystick
+    return list(joystick.axes), session_of(list(joystick.buttons)), clock_ns() - event.logMonoTime
+
+
 class Freshness:
     """Tells commands that arrive late from fresh ones.
 
-    The PC's and the Comma's clocks differ, so the reference is the fastest delivery seen, allowed to drift slowly.
+    The PC's and the Comma's clocks aren't synchronized, so the reference is the fastest delivery seen. It may rise
+    by CLOCK_DRIFT to follow the drift between the clocks, and starts over when the sender's session changes,
+    because then the PC's clock may have jumped: the sender starts a session when it starts (a reboot restarts the
+    PC's clock) and after the PC slept (its clock stops meanwhile). A command more than MAX_LATE behind the
+    reference is dropped however long that lasts, whether it's a backlog or a delay that went up and stays up.
     """
 
     def __init__(self):
+        self.session = None
         self.offset = None
         self.offset_time = 0.0
-        self.late_since = None
 
-    def fresh(self, delay_ns, now):
-        if self.offset is None or delay_ns < self.offset + (now - self.offset_time) * CLOCK_DRIFT * 1e9:
-            self.offset, self.offset_time = delay_ns, now
-        if delay_ns - self.offset <= MAX_LATE * 1e9:
-            self.late_since = None
-            return True
-        if self.late_since is None:
-            self.late_since = now
-        elif now - self.late_since > 3.0:
-            # Late for 3 s in a row isn't a backlog: the PC's clock jumped (it restarted); start over from here
-            self.offset, self.offset_time, self.late_since = delay_ns, now, None
-            return True
-        return False
+    def fresh(self, delay_ns, now, session):
+        if (self.offset is None or session != self.session
+                or delay_ns < self.offset + (now - self.offset_time) * CLOCK_DRIFT * 1e9):
+            self.session, self.offset, self.offset_time = session, delay_ns, now
+        return delay_ns - self.offset <= MAX_LATE * 1e9
 
 
 class JoystickMode:
@@ -238,6 +256,8 @@ def main():
     say(f"Waiting for joystick commands from {host}:{port}")
 
     last_received = -math.inf
+    last_heard = -math.inf  # also late commands: they show the PC's sender is running
+    told_no_session = False
     receiving = False
     next_check = 0.0
     last_drop_report = -math.inf
@@ -247,7 +267,7 @@ def main():
             now = time.monotonic()
             if now >= next_check:
                 next_check = now + 1.0
-                mode.update(now, now - last_received)
+                mode.update(now, now - last_heard)
 
             try:
                 data = sub.recv()
@@ -258,15 +278,19 @@ def main():
                 continue
 
             try:
-                event = messaging.log_from_bytes(data)
-                axes = list(event.testJoystick.axes) if event.which() == SERVICE else []
-                delay = time.monotonic_ns() - event.logMonoTime
+                axes, session, delay = command_of(messaging.log_from_bytes(data))
             except Exception:
-                axes, delay = [], 0
+                axes, session, delay = [], None, 0
             # joystickd reads two axes and doesn't check them
             valid = len(axes) == 2 and all(math.isfinite(a) and abs(a) <= 1.0 for a in axes)
             now = time.monotonic()
-            if not valid or not freshness.fresh(delay, now):
+            if valid:
+                last_heard = now
+                if session is None and not told_no_session:
+                    told_no_session = True
+                    say("The PC's sender sends no session ID (is it older than this relay?): if the PC sleeps or "
+                        "restarts, its commands count as late until this relay is restarted")
+            if not valid or not freshness.fresh(delay, now, session):
                 dropped += 1
                 # The first one right away, then a count at most every 5 s
                 if now - last_drop_report > 5.0:

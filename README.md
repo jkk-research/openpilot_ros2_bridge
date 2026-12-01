@@ -525,6 +525,14 @@ How it works:
 - In joystick mode, openpilot also starts its own `joystick_control`, for a gamepad plugged into the Comma. Without a gamepad, it sends zeros that would replace the PC's commands, so the relay takes the message back from it.
 - The PC side runs in the bridge's own image, so there is no separate image for it.
 
+Late commands:
+
+- The PC's and the Comma's clocks aren't synchronized, so the relay can't tell how long a message took. Instead, each message carries the time the PC sent it, and the fastest message so far is the reference: a message that took more than 0.1 s longer than that is late.
+- Late messages are dropped: a backlog after a Wi-Fi stall, and also a connection whose delay went up and stays up, such as a Wi-Fi network busy with other traffic, until the reference catches up with it (see below). `joystickd` then gets nothing, so the car gets accel 0 and steer 0 after 0.2 s, as when commands stop.
+- The sender stamps its messages with `CLOCK_MONOTONIC_RAW`, which NTP doesn't speed up or slow down, so the two clocks drift apart only as fast as their crystals, a small fraction of a millisecond per second. To follow that, the reference may rise by up to 1 ms per second. So a delay that grows more slowly than that goes unnoticed, and one that went up and stays up is accepted again once the reference has caught up: after 100 s for each 0.1 s, for example after 5 minutes for 0.3 s.
+- The reference starts over only with a new session of the PC's sender, from that session's first message, because only then may the PC's clock have jumped. The sender starts a new session when it starts (a reboot restarts the PC's clock) and when the PC wakes up from sleep (the clock stops while it sleeps). Each message carries its session ID in `testJoystick.buttons`, after the first button; nothing in openpilot reads those.
+- A sender without session IDs, such as an older version, counts as one session: if its PC sleeps or restarts, its commands count as late until the relay is restarted, for example with the launch, or until the reference catches up, 1000 s for each second the PC's clock jumped. The relay warns when it gets commands without a session ID.
+
 Joystick mode:
 
 - The relay turns joystick mode on for the next drive once the car has been off for 3 s and the PC's sender is running. If nothing arrives from the PC for 5 s while the car is off, it turns joystick mode off again until the PC is back.
