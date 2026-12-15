@@ -96,13 +96,16 @@ class OpenPilotPredictionVisualizer(Node):
             lane_points = [openpilot_point(x, y, z) for x, y, z in zip(lane.x, lane.y, lane.z)]
             # only visualize lane if its probability >= 30%
             prob = float(lane_lines_probs[i]) if i < len(lane_lines_probs) else 0.0
-            if prob < 0.3:
-                continue
-
             marker = Marker()
             marker.header = self.marker_header()
             marker.ns = "Openpilot lane"
             marker.id = i+1
+            if prob < 0.3:
+                # Markers stay in RViz until deleted: take down the one drawn while this lane was visible
+                marker.action = Marker.DELETE
+                lanes_marker_array.markers.append(marker)
+                continue
+
             marker.type = Marker.LINE_STRIP
             marker.action = Marker.ADD
             marker.pose.orientation.w = 1.0

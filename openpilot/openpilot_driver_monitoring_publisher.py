@@ -164,11 +164,15 @@ class OpenPilotDriverMonitoringPublisher(Node):
                 float(monitoring_state.alwaysOnLockout),
                 float(monitoring_state.rhdCalibration.calibratedPercent),
                 float(monitoring_state.rhdCalibration.offset),
+                # openpilot 1.0 and newer; NaN before
+                self.optional_float(monitoring_state, "lockoutUntilRestart"),
+                self.optional_float(monitoring_state, "sleepAlert1Count"),
             ],
             self.monitoring_state_pub,
         )
 
         vision = monitoring_state.visionPolicyState
+        always_on_sleep = getattr(vision, "alwaysOnSleep", None)
         self.publish_array(
             [
                 float(vision.awarenessPercent),
@@ -178,7 +182,7 @@ class OpenPilotDriverMonitoringPublisher(Node):
                 float(vision.distractedTypes.pose),
                 float(vision.distractedTypes.eye),
                 float(vision.distractedTypes.phone),
-                float(vision.distractedTypes.sleep),
+                self.optional_float(vision.distractedTypes, "sleep"),  # not in release-mici 0.11.2
                 float(vision.pose.pitch),
                 float(vision.pose.yaw),
                 float(vision.pose.calibrated),
@@ -189,6 +193,9 @@ class OpenPilotDriverMonitoringPublisher(Node):
                 float(vision.pose.yawCalib.offset),
                 float(vision.wheeltouchFallbackPercent),
                 float(vision.uncertainOffroadAlertPercent),
+                # openpilot 1.0 and newer; NaN before
+                *(self.optional_float(always_on_sleep, field) if always_on_sleep is not None else np.nan
+                  for field in ("warning", "validCount", "cooldownCount")),
             ],
             self.monitoring_vision_pub,
         )

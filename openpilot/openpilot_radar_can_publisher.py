@@ -29,7 +29,8 @@ BLIND_SPOT_CAN = {
     'ford': ['Side_Detect_L_Stat', 'Side_Detect_R_Stat'],
     'gm': ['BCMBlindSpotMonitor'],
     'honda': ['BSM_STATUS_LEFT', 'BSM_STATUS_RIGHT'],
-    'hyundai': ['LCA11', 'ADAS_CMD_50_50ms'],
+    # ADAS_CMD_50_50ms (CAN FD) was BLINDSPOTS_REAR_CORNERS in opendbc before openpilot 0.11
+    'hyundai': ['LCA11', 'ADAS_CMD_50_50ms', 'BLINDSPOTS_REAR_CORNERS'],
     'mazda': ['BSM'],
     'subaru': ['BSD_RCTA'],
     'tesla': ['DAS_status'],
@@ -47,11 +48,15 @@ def make_decoder(dbc_name, dbc, names, bus):
     from opendbc.can.dbc import SignalType
     from opendbc.can.parser import CANParser
 
+    # Checksums and counters only matter to the parser's validity checks; where opendbc types them but skips the
+    # check (hyundai_can_generated in openpilot 1.0), they're data like on the DBCs it never checks
+    state = getattr(dbc, 'checksum_state', None)
     topics = {}
     for name in names:
         msg = dbc.name_to_msg[name]
-        # Checksums and counters only matter to the parser's validity checks
-        topics[msg.address] = (name, [sig.name for sig in msg.sigs.values() if sig.type == SignalType.DEFAULT])
+        topics[msg.address] = (name, [sig.name for sig in msg.sigs.values() if sig.type == SignalType.DEFAULT
+                                      or (state is not None and state.ignore_counter and sig.type == SignalType.COUNTER)
+                                      or (state is not None and state.ignore_checksum and sig.calc_checksum is not None)])
     # NaN frequency: publish whatever arrives, without alive checks
     return CANParser(dbc_name, [(name, float("nan")) for name in names], bus), dbc_name, bus, topics
 
@@ -116,20 +121,22 @@ class OpenPilotRadarCanPublisher(Node):
             # Rebuilt when the Comma reports another car
             fields = car_params.schema.fieldnames
             key = (str(car_params.carFingerprint), int(car_params.flags) if 'flags' in fields else 0,
-                   bool(car_params.radarUnavailable))
+                   bool(car_params.radarUnavailable), len(car_params.safetyConfigs))
             self.setup_decoding(car_params, key)
         if self.blind_spot:
             self.setup_blind_spot(car_params)
 
     def setup_blind_spot(self, car_params):
         brand, fingerprint = brand_of(car_params), str(car_params.carFingerprint)
+        # opendbc's CanBusBase: with a second panda (openpilot 0.10 and older), the car's buses are numbered from 4
+        offset = 4 * max(len(car_params.safetyConfigs) - 1, 0)
         with self.setup_lock:
-            if (brand, fingerprint) == self.blind_spot_key:
+            if (brand, fingerprint, offset) == self.blind_spot_key:
                 return
-            self.blind_spot_key = (brand, fingerprint)
+            self.blind_spot_key = (brand, fingerprint, offset)
             self.blind_spot_decoders = []
             try:
-                self.blind_spot_decoders, description = self.build_blind_spot_decoders(brand, fingerprint)
+                self.blind_spot_decoders, description = self.build_blind_spot_decoders(brand, fingerprint, offset)
                 if self.blind_spot_decoders:
                     self.get_logger().info(f"Decoding blind spot CAN messages: {description}")
                 else:
@@ -139,7 +146,7 @@ class OpenPilotRadarCanPublisher(Node):
             except Exception as exc:
                 self.get_logger().error(f"Blind spot CAN decoding disabled: {exc}")
 
-    def build_blind_spot_decoders(self, brand, fingerprint):
+    def build_blind_spot_decoders(self, brand, fingerprint, offset=0):
         from opendbc.can.dbc import DBC
         from opendbc.car.values import PLATFORMS
 
@@ -159,12 +166,13 @@ class OpenPilotRadarCanPublisher(Node):
                 if name in dbc.name_to_msg:
                     names.append(name)
                     break
+        buses = [offset + bus for bus in BLIND_SPOT_BUSES]
         decoders = [make_decoder(dbc_name, dbc, names, bus)
-                    for dbc_name, (dbc, names) in by_dbc.items() if names for bus in BLIND_SPOT_BUSES]
+                    for dbc_name, (dbc, names) in by_dbc.items() if names for bus in buses]
         if not decoders:
             return [], f"{fingerprint}'s DBCs have none of {', '.join(candidates)}"
         found = [f"{','.join(names)} ({dbc_name})" for dbc_name, (_, names) in by_dbc.items() if names]
-        return decoders, f"{'; '.join(found)} on buses {','.join(map(str, BLIND_SPOT_BUSES))}"
+        return decoders, f"{'; '.join(found)} on buses {','.join(map(str, buses))}"
 
     def setup_decoding(self, car_params, key):
         with self.setup_lock:

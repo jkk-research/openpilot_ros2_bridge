@@ -42,6 +42,8 @@ EVENT_FIELDS = {'header', 'log_mono_time', 'valid'}
 FLOAT_TYPES = {'float', 'double', 'long double'}
 CAPNP_FLOATS = {'float32', 'float64'}
 CAPNP_INTS = {'int8', 'int16', 'int32', 'int64', 'uint8', 'uint16', 'uint32', 'uint64'}
+# Fields an older openpilot version has under another name: (struct, message field) -> that version's name
+ALIASES = {('RadarState.LeadData', 'present'): 'status'}  # openpilot 0.10
 
 
 def snake(name):
@@ -107,9 +109,12 @@ class CapnpToRos:
             return self.plans[key]
         capnp_fields = struct.schema.fields
         by_snake = {snake(name): name for name in capnp_fields}
+        struct_name = struct.schema.node.displayName.split(':')[-1]
         steps = []
         for field, slot in zip(msg_type.get_fields_and_field_types(), msg_type.SLOT_TYPES):
             name = by_snake.get(field)
+            if name is None and ALIASES.get((struct_name, field)) in capnp_fields:
+                name = ALIASES[(struct_name, field)]
             if name is not None and not same_layout(slot, capnp_fields[name].proto):
                 name = None
             if name is None:

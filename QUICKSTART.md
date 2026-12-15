@@ -5,7 +5,7 @@ The driver runs in a ROS 2 Jazzy container. Topics appear under `/openpilot/...`
 
 The examples use the Comma at `192.168.10.26`. Change it if your Comma has a different address.
 
-It works with openpilot 0.10 and newer, including 0.11.3 and current master, which no longer have openpilot's cereal bridge; see [Supported openpilot versions](README.md#supported-openpilot-versions).
+It works with openpilot 0.10 and newer, including 1.0, 0.11.3 and current master, which no longer have openpilot's cereal bridge; see [Supported openpilot versions](README.md#supported-openpilot-versions).
 
 ## 1. SSH access to the Comma (one-time)
 
@@ -125,7 +125,7 @@ Expected rates:
 | `radarState`, `radarTracks` (with `start_radar:=true`) | ~20 Hz |
 | `radar_can` (with `start_radar_can:=true`) | every decoded radar frame, about 630 per second on a Lexus RX, starting after the first `carParams` (up to 50 s) |
 | `*_camera/image_raw*`, `*_camera/camera_info` (with `start_camera:=true`) | ~20 Hz while onroad |
-| `lateralPlan` | only on older openpilot versions that still publish it |
+| `lateralPlan` | only openpilot older than 0.10, which this bridge doesn't support |
 
 The topics show up in `ros2 topic list`, but the driver's nodes won't appear in `ros2 node list` from a Humble host. That's expected: the container runs Jazzy, and Humble can't decode its node info.
 

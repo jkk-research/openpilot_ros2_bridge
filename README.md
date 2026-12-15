@@ -44,7 +44,7 @@ Everything is published as typed ROS 2 messages that mirror openpilot's own (see
 
 ## What the bridge publishes
 
-- typed ROS 2 messages that mirror openpilot's own, one topic per openpilot service: `carState`, `carControl`, `carOutput`, `carParams`, `modelV2`, `longitudinalPlan`, `lateralPlan` (older openpilot), `driverStateV2`, `driverMonitoringState` and `extrinsicsCalibration` (see [Typed messages](#typed-messages))
+- typed ROS 2 messages that mirror openpilot's own, one topic per openpilot service: `carState`, `carControl`, `carOutput`, `carParams`, `modelV2`, `longitudinalPlan`, `lateralPlan` (only openpilot older than 0.10), `driverStateV2`, `driverMonitoringState` and `extrinsicsCalibration` (see [Typed messages](#typed-messages))
 - drivetrain CAN messages (engine RPM, pedal positions, brake force, gear and more), decoded with opendbc and published as typed `CanMessage`s (see [Drivetrain](#drivetrain))
 - every raw CAN frame the Comma's panda receives or sends, undecoded, as standard `can_msgs/Frame` messages (see [Raw CAN frames](#raw-can-frames))
 - optional radar data: openpilot's `radarState` and `radarTracks`, and the radar's own CAN messages decoded with opendbc (see [Radar](#radar))
@@ -59,11 +59,12 @@ With `start_control:=true`, the bridge also takes acceleration and steering comm
 
 ## Supported openpilot versions
 
-The bridge works with openpilot 0.10 and newer, including current master. openpilot removed its cereal bridge (`cereal/messaging/bridge`, which carried openpilot's messages over the network) from master on 2026-10-24 (commit `f2f9d5d`, "replace bridge with webrtc"), and openpilot 0.11.3, released on 2026-11-20, is the first release without it. The bridge doesn't need it on any version.
+The bridge works with openpilot 0.10 and newer, including openpilot 1.0 and current master. openpilot removed its cereal bridge (`cereal/messaging/bridge`, which carried openpilot's messages over the network) from master on 2026-10-24 (commit `f2f9d5d`, "replace bridge with webrtc"), and openpilot 0.11.3, released on 2026-11-20, is the first release without it. The bridge doesn't need it on any version.
 
-| openpilot on the Comma (branches as of November 2026) | Has openpilot's cereal bridge |
+| openpilot on the Comma (branches as of December 2026) | Has openpilot's cereal bridge |
 | --- | --- |
-| 0.11.3 and newer: `release-tizi` (comma 3X) since 2026-11-20, `release-tizi-staging`, `release-mici-staging`, `nightly`, and master since 2026-10-24 | no |
+| 1.0, released on 2026-12-15: `release-tizi-staging` and `release-mici-staging` (comma 3X and comma four; `release-tizi` and `release-mici` get it next), and master | no |
+| 0.11.3: `release-tizi` (comma 3X) since 2026-11-20, `nightly` | no |
 | 0.11.2 and older: `release-mici` (comma four, 0.11.2), `release3` and `release-tici` (comma three, 0.10.0) | yes |
 
 With `start_remote_bridge:=true`, the launch copies [scripts/comma_bridge.py](scripts/comma_bridge.py) to the Comma and runs it with openpilot's own Python. It sends openpilot's messages the same way the cereal bridge did, so everything on the PC is the same for every version.
@@ -72,13 +73,13 @@ With `start_remote_bridge:=true`, the launch copies [scripts/comma_bridge.py](sc
 - It only reads a service while a PC is connected to it. If a second PC launches the bridge for the same Comma, it shares the running one. If openpilot's own cereal bridge already runs on the Comma, the launch uses that instead, whatever `comma_bridge` says.
 - It passes each message on as soon as openpilot publishes it: about 0.3 ms later on our test machine, where openpilot's cereal bridge took 50 ms on average and up to 100 ms. The cereal bridge waits for messages in another thread than the one openpilot's messaging wakes, so it only notices them every 100 ms. In exchange, `comma_bridge.py` uses about twice the CPU: 1.7% of one core against 0.75% on the test machine, for the default topics.
 - It subscribes to each service once. openpilot's cereal bridge subscribed again on every PC connection, and openpilot's messaging never gives a subscription back: once a service runs out, it resets all readers of that service, openpilot's own included. `comma_bridge.py` also checks that one more reader won't keep evicting openpilot's own, and waits otherwise; if the readers of a service get evicted twice within 10 s while it reads, they keep evicting each other, and it stops reading that service (within a fraction of a second when that happens all the time) and tries again every 10 s. On openpilot 0.11.2 and older a queue has 15 slots, and while driving openpilot's own readers of `carState` take 13 of them on 0.11.2 and 14 on 0.10.0. With the bridge's, that leaves one free on 0.11.2 and none on 0.10.0, so starting more readers on the Comma than that makes the bridge stop reading `carState`. Later versions have 25 slots.
-- openpilot dropped pyzmq, the Python library for ZeroMQ, which carries the messages, from its dependencies in October 2026. AGNOS 20.6 still has it, later versions may not. So `comma_bridge.py` brings its own ZeroMQ, [scripts/comma_zmtp.py](scripts/comma_zmtp.py), which the launch copies along, and the joystick relay uses it where pyzmq is missing (see [Controlling the car](#controlling-the-car)).
+- openpilot dropped pyzmq, the Python library for ZeroMQ, which carries the messages, from its dependencies in October 2026. AGNOS 20.8, which openpilot 1.0 needs, still has it; later versions may not. So `comma_bridge.py` brings its own ZeroMQ, [scripts/comma_zmtp.py](scripts/comma_zmtp.py), which the launch copies along, and the joystick relay uses it where pyzmq is missing (see [Controlling the car](#controlling-the-car)).
 
 On versions that still have it, `comma_bridge:=cereal` runs openpilot's cereal bridge instead, and `comma_bridge:=auto` picks it where it exists. Both only use it when its source is there too, so an old binary that a git update left behind, built for another version of openpilot's messaging, never runs.
 
 The PC side receives the messages with `openpilot_bridge_receiver`, which is part of this package, for every openpilot version. It needs an openpilot checkout of the Comma's version for the message definitions, the list of services and opendbc, but nothing in it has to be built (`prepare_openpilot:=true` takes care of the checkout). The one exception is CAN decoding from a source checkout of openpilot 0.11.0 or older, rather than a release branch (see [Drivetrain](#drivetrain)).
 
-Tested on stand-ins for the Comma (containers with openpilot's own code, built the way the device has it) with openpilot 0.10.0, 0.11.2, 0.11.3 (`release-tizi`) and master at `40aa558` (2026-11-26).
+Tested on stand-ins for the Comma (containers with openpilot's own code, built the way the device has it) with openpilot 0.10.0, 0.11.2, 0.11.3 (`release-tizi`), master at `40aa558` (2026-11-26) and 1.0 (`5df3948`). The PC side was also tested with the release trees that devices run: `release3` (0.10.0), `release-mici` (0.11.2) and the 1.0 `release-tizi-staging` build `4cbaf87`.
 
 openpilot's replacement for the cereal bridge, WebRTC through its `webrtcd`, isn't used: its raw mode, which passes messages unchanged, exists only since that same change, so it can't serve older versions, and the older JSON mode loses messages. It also needs WebRTC libraries on the PC, allows one session at a time and doesn't run while the car is on.
 
@@ -94,7 +95,7 @@ Each openpilot service the bridge reads is published as one ROS 2 message that m
 | `carParams` | `CarParams` | every 50 s, latched |
 | `modelV2` | `ModelV2` | 20 Hz |
 | `longitudinalPlan` | `LongitudinalPlan` | 20 Hz |
-| `lateralPlan` | `LateralPlan` | 20 Hz, older openpilot only |
+| `lateralPlan` | `LateralPlan` | 20 Hz, only openpilot older than 0.10 |
 | `driverStateV2` | `DriverStateV2` | 20 Hz |
 | `driverMonitoringState` | `DriverMonitoringState` | 20 Hz; needs openpilot 0.11.1 or newer |
 | `extrinsicsCalibration` | `ExtrinsicsCalibration` | 4 Hz; the topic is `liveCalibration` on older openpilot |
@@ -111,6 +112,7 @@ How they map to openpilot:
 - Enums are `uint8` fields with named constants, for example `CarState.GEAR_SHIFTER_DRIVE`.
 - Every top-level message starts with `header` (stamped when received; `modelV2` uses the `openpilot` frame), `log_mono_time` (openpilot's timestamp, ns) and `valid`.
 - Deprecated fields, unions and raw data blobs are left out. A float field the running openpilot version doesn't have reads `NaN`, also inside a nested struct it doesn't have; other missing fields keep their default.
+- The fields come from openpilot 1.0, plus fields that older supported versions fill and newer ones dropped, marked `# older openpilot only` in the definitions. So `CarParams` has both `mass`, `rotational_inertia` and `tire_stiffness_front`/`_rear`, which openpilot 0.11.1 and older fill, and the `*_per_mass` values that newer versions fill instead. A field openpilot 0.10 names differently is read from that name: `radarState`'s `lead_one.present` is `status` there.
 - A struct the running openpilot has only in an older layout isn't published, and the log says so. That is `driverMonitoringState` before openpilot 0.11.1; `publish_arrays:=true` publishes that one as `driver_monitoring_legacy_state`.
 - `CanMessage` holds one decoded CAN frame: the DBC, bus, address and message name, and the signal names with their values.
 
@@ -123,7 +125,7 @@ Your nodes and the bridge must be built with the same message definitions: with 
 So rebuild the package after every `git pull`. The Docker launch pulls the `latest` image, which is built from `main`, so keep your checkout on `main`. For a release, set `image_name:=ghcr.io/jkk-research/openpilot_ros2_bridge:<tag>` to the release's `v*` tag; for any other checkout, build the image from it (`image_name:=openpilot_ros2_bridge:local image_source:=build`).
 The Docker launch warns when they differ. It checks the build your shell would use, or else the one in the colcon workspace that holds this checkout.
 
-The definitions are generated from openpilot's schema. After updating openpilot, regenerate them with a Python that has pycapnp, such as the bridge venv, and rebuild:
+The definitions are generated from the schema of the newest supported openpilot. When a newer openpilot comes out, regenerate them from it with a Python that has pycapnp, such as the bridge venv, and rebuild; an older checkout would drop the newer fields:
 
 ```bash
 .venv/bin/python3 scripts/generate_msgs.py --openpilot /path/to/openpilot
@@ -333,8 +335,8 @@ Policy state (`driverMonitoringState`):
 
 | Topic | Shape | Contents |
 | --- | --- | --- |
-| `driver_monitoring_state` | 13 | alert level, active policy (0 wheeltouch, 1 vision), is RHD, lockout, lockout count, lockout minutes remaining, alert 3 count, no response count, no response force decel, always on, always on lockout, RHD calibrated percent, RHD offset |
-| `driver_monitoring_vision` | 18 | awareness percent, awareness step, is distracted, face detected, distracted by pose / eye / phone / sleep, pose pitch, pose yaw, pose calibrated, pose uncertainty, pitch calibrated percent, pitch offset, yaw calibrated percent, yaw offset, wheeltouch fallback percent, uncertain offroad alert percent |
+| `driver_monitoring_state` | 15 | alert level, active policy (0 wheeltouch, 1 vision), is RHD, lockout, lockout count, lockout minutes remaining, alert 3 count, no response count, no response force decel, always on, always on lockout, RHD calibrated percent, RHD offset, lockout until restart, sleep alert 1 count (both NaN before openpilot 1.0; while locked out until restart, the minutes remaining read 0) |
+| `driver_monitoring_vision` | 21 | awareness percent, awareness step, is distracted, face detected, distracted by pose / eye / phone / sleep (sleep NaN where openpilot has no sleep check, such as `release-mici` 0.11.2), pose pitch, pose yaw, pose calibrated, pose uncertainty, pitch calibrated percent, pitch offset, yaw calibrated percent, yaw offset, wheeltouch fallback percent, uncertain offroad alert percent, always-on sleep warning, valid count, cooldown count (NaN before openpilot 1.0) |
 | `driver_monitoring_wheeltouch` | 3 | awareness percent, awareness step, driver interacting |
 | `driver_monitoring_legacy_state` | 15 | Only for older openpilot versions: face detected, is distracted, distracted type, awareness status, awareness active, awareness passive, step change, pose pitch offset, pose pitch valid count, pose yaw offset, pose yaw valid count, is low std, hi std count, is active mode, is RHD |
 
@@ -354,7 +356,7 @@ With `publish_arrays:=true`, the node also publishes these. All are `std_msgs/Fl
 | --- | --- | --- |
 | `drivetrain_state` | 16 | gear shifter (0 unknown, 1 park, 2 drive, 3 neutral, 4 reverse, 5 sport, 6 low, 7 brake, 8 eco, 9 manumatic), speed (m/s), acceleration (m/s²), raw speed (m/s), standstill, gas pressed, brake pressed, regen braking, parking brake, brake hold active, cruise enabled, cruise available, fuel or battery level (0-1), charging, engine RPM, clutch pressed |
 | `drivetrain_command` | 5 | what openpilot actually sent to the car, after the car's limits (`carOutput`): acceleration (m/s²), gas, brake, longitudinal control state (0 off, 1 pid, 2 stopping, 3 starting), speed (m/s). Gas and brake are in the car's own command units: 0-1 on Honda Nidec, raw CAN values on GM and Honda Bosch, m/s² on Ford, and 0 on most other cars, Toyota included |
-| `drivetrain_params` | 11 | latched, from `carParams` (every 50 s): transmission type (0 unknown, 1 automatic, 2 manual, 3 direct drive, 4 CVT), mass (kg), wheelbase (m), center of mass to front axle (m), steer ratio, wheel speed factor, minimum enable speed (m/s), openpilot longitudinal control, PCM cruise, stop acceleration (m/s²), longitudinal actuator delay (s) |
+| `drivetrain_params` | 11 | latched, from `carParams` (every 50 s): transmission type (0 unknown, 1 automatic, 2 manual, 3 direct drive, 4 CVT), mass (kg; NaN on openpilot 0.11.2 and newer, which don't report it), wheelbase (m), center of mass to front axle (m), steer ratio, wheel speed factor, minimum enable speed (m/s), openpilot longitudinal control, PCM cruise, stop acceleration (m/s²), longitudinal actuator delay (s) |
 | `drivetrain_car` | String | latched: brand, fingerprint, and the DBC, bus and messages used for CAN decoding |
 
 Current openpilot versions no longer report engine RPM or the clutch in `carState`, so those two fields are NaN there.
@@ -400,7 +402,7 @@ Non-hybrids send `GAS_PEDAL` instead of `GAS_PEDAL_HYBRID` (accelerator 0-1). On
 `GEAR_PACKET` `GEAR` is 0 D, 1 S, 8 N, 16 R, 32 P; `GEAR_PACKET_HYBRID` `GEAR` is 0 P, 1 R, 2 N, 3 D, 4 B.
 
 The other brands' defaults are checked against opendbc's DBC files and car code, not on real cars.
-Frames are read from CAN bus 0, with opendbc's exceptions: Honda Bosch cars with a radar and Hyundai CAN-FD cars with LKA steering use bus 1 (from the `carParams` flags), and so do the Nissan Altima and Subaru hybrids.
+Frames are read from CAN bus 0, with opendbc's exceptions: Honda Bosch cars with a radar and Hyundai CAN-FD cars with LKA steering use bus 1 (from the `carParams` flags), and so do the Nissan Altima and Subaru hybrids. With a second panda (openpilot 0.10.3 and older, such as a red panda on a comma three), the car is on that panda's buses, numbered from 4, and the node adds 4 like opendbc does.
 Some cars split their drivetrain messages over two buses, Subaru hybrids for example; use `drivetrain_can_bus` and `drivetrain_can_messages` to pick the other ones.
 
 A message that the car doesn't send never publishes.
@@ -489,12 +491,12 @@ Useful arguments:
 ### Rear radars and blind spot monitoring
 
 On the Lexus RX, the rear corner radars don't send their tracks to the CAN buses the Comma sees. What reaches them is the blind spot monitor's verdict per side. For other brands, too, opendbc only describes such per-side messages.
-`start_radar_can:=true` publishes those messages on `radar_can` too: the ones openpilot reads for `carState.left_blindspot` and `right_blindspot`, from the car's own DBCs, on whichever of buses 0 to 2 they arrive:
+`start_radar_can:=true` publishes those messages on `radar_can` too: the ones openpilot reads for `carState.left_blindspot` and `right_blindspot`, from the car's own DBCs, on whichever of buses 0 to 2 they arrive (4 to 6 with a second panda):
 
 | Brand | Messages |
 | --- | --- |
 | Toyota, Lexus | `BSM` |
-| Hyundai, Kia, Genesis | `LCA11`, `ADAS_CMD_50_50ms` (CAN FD) |
+| Hyundai, Kia, Genesis | `LCA11`, `ADAS_CMD_50_50ms` (CAN FD; `BLINDSPOTS_REAR_CORNERS` on openpilot 0.10) |
 | GM | `BCMBlindSpotMonitor` |
 | Ford | `Side_Detect_L_Stat`, `Side_Detect_R_Stat` |
 | Chrysler | `BSM_1`, `BSM_LEFT`, `BSM_RIGHT` |

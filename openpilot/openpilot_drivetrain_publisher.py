@@ -276,14 +276,15 @@ class OpenPilotDrivetrainPublisher(Node):
             self.publish_car_params_array(car_params)
         if self.get_parameter("can_dbc").value == "auto":
             # Rebuilt when the Comma reports another car
-            self.setup_can_decoding(car_params, (brand, fingerprint, int(self.field(car_params, 'flags', default=0))))
+            self.setup_can_decoding(car_params, (brand, fingerprint, int(self.field(car_params, 'flags', default=0)),
+                                                 len(car_params.safetyConfigs)))
         self.car_pub.publish(String(data=f"brand={brand} fingerprint={fingerprint} {self.can_description}"))
 
     def publish_car_params_array(self, car_params):
         self.publish_array(
             [
                 self.to_float(car_params.transmissionType),
-                float(car_params.mass),
+                float(self.field(car_params, 'mass')),  # openpilot 0.11.2 and newer don't report it
                 float(car_params.wheelbase),
                 float(car_params.centerToFront),
                 float(car_params.steerRatio),
@@ -336,7 +337,9 @@ class OpenPilotDrivetrainPublisher(Node):
             bus = 1 if flags & lka_steering else 0
         elif brand == 'nissan' and car_params.carFingerprint == 'NISSAN_ALTIMA':
             bus = 1
-        return bus
+        # opendbc's CanBusBase: with a second panda (openpilot 0.10 and older, a red panda on a comma three), the car
+        # is on that panda's buses, numbered from 4, and carParams has one more safety config
+        return bus + 4 * max(len(car_params.safetyConfigs) - 1, 0)
 
     def build_can_decoder(self, car_params):
         from opendbc.can.dbc import DBC, SignalType
@@ -377,11 +380,16 @@ class OpenPilotDrivetrainPublisher(Node):
                 self.get_logger().warning(f"Not in DBC {dbc_name}, skipping: {', '.join(unknown)}")
             names = [name for name in names if name in dbc.name_to_msg]
 
+        # Checksums and counters only matter to the parser's validity checks; where opendbc types them but skips the
+        # check (hyundai_can_generated in openpilot 1.0), they're data like on the DBCs it never checks
+        state = getattr(dbc, 'checksum_state', None)
+        keep = {SignalType.DEFAULT}
         topics = {}
         for name in list(names):
             msg = dbc.name_to_msg[name]
-            # Checksums and counters only matter to the parser's validity checks
-            signals = [sig.name for sig in msg.sigs.values() if sig.type == SignalType.DEFAULT]
+            signals = [sig.name for sig in msg.sigs.values() if sig.type in keep
+                       or (state is not None and state.ignore_counter and sig.type == SignalType.COUNTER)
+                       or (state is not None and state.ignore_checksum and sig.calc_checksum is not None)]
             publisher = None
             if self.publish_arrays:
                 topic = f"drivetrain_can/{name.lower()}"

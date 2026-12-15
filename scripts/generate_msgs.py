@@ -41,6 +41,16 @@ PRIMITIVES = {
 RESERVED = {"header", "log_mono_time", "valid"}
 # Struct names too generic to be a message type on their own; they get their parent's name in front
 GENERIC_NAMES = {"Error"}
+# Fields that older supported openpilot versions still fill, but that the newest schema only has as deprecated: kept
+# after the struct's own fields, so generating from the newest openpilot doesn't drop them for the older versions (they
+# read NaN where the running openpilot doesn't have them)
+LEGACY_FIELDS = {
+    # openpilot 0.11.1 and older; newer versions fill the *PerMass values instead
+    "car.capnp:CarParams": [("float32", "mass"), ("float32", "steerRatioRear"), ("float32", "rotationalInertia"),
+                            ("float32", "tireStiffnessFront"), ("float32", "tireStiffnessRear")],
+    # openpilot 0.11.2 and older
+    "log.capnp:LongitudinalPlan": [("float32", "accelBoost")],
+}
 
 
 def snake(name):
@@ -181,6 +191,10 @@ class Generator:
             if sid in self.tops and snake(name) in RESERVED:
                 raise SystemExit(f"{dn}.{name} clashes with a field every top-level message has")
             lines.append(f"{rt} {snake(name)}")
+        own = {line.split()[1] for line in lines}
+        for rt, name in LEGACY_FIELDS.get(dn, []):
+            if snake(name) not in own:
+                lines.append(f"{rt} {snake(name)}  # older openpilot only")
 
         out = [f"{MARKER} {dn} by scripts/generate_msgs.py; do not edit by hand."]
         if sid in self.tops:

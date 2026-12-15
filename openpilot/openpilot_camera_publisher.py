@@ -86,6 +86,8 @@ class OpenPilotCameraPublisher(Node):
         if self.camera == "q_road":
             self.state_socket = context.socket(zmq.SUB)
             self.state_socket.setsockopt_string(zmq.SUBSCRIBE, "")
+            self.state_socket.setsockopt(zmq.HEARTBEAT_IVL, 1000)
+            self.state_socket.setsockopt(zmq.HEARTBEAT_TIMEOUT, 5000)
             for service in ROAD_CAMERA_STATE_SERVICES:
                 self.state_socket.connect(f"tcp://{openpilot_ip}:{zmq_port(service)}")
 

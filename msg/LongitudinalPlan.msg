@@ -23,5 +23,5 @@ float32 a_target
 bool should_stop
 bool allow_throttle
 bool allow_brake
-float32 accel_boost
 float32 solver_execution_time
+float32 accel_boost  # older openpilot only

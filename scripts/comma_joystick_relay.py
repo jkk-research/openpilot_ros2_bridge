@@ -171,8 +171,12 @@ class JoystickMode:
             return False  # a key this openpilot version doesn't have
 
     def set(self, on):
-        # Blocking, so the write is on disk before this process can exit
-        self.params.put_bool(PARAM, on, block=True)
+        # Blocking, so the write is on disk before this process can exit. openpilot before 0.11.1 has no block
+        # argument; there put_bool always writes to disk before it returns.
+        try:
+            self.params.put_bool(PARAM, on, block=True)
+        except TypeError:
+            self.params.put_bool(PARAM, on)
         self.ours = on
         if on:
             open(MARKER, 'w').close()

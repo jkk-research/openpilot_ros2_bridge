@@ -15,7 +15,9 @@ uint8 ACTIVE_POLICY_VISION=1
 bool lockout
 int8 lockout_count
 int8 lockout_minutes_remaining
+bool lockout_until_restart
 int8 alert3_count
+int8 sleep_alert1_count
 int8 no_response_count
 bool no_response_force_decel
 bool always_on

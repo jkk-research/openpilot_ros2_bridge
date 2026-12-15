@@ -33,15 +33,13 @@ SafetyConfig[] safety_configs
 int16 alternative_experience
 float32 max_lateral_accel
 bool auto_resume_sng
-float32 mass
 float32 wheelbase
 float32 center_to_front
 float32 steer_ratio
-float32 steer_ratio_rear
-float32 rotational_inertia
+float32 rotational_inertia_per_mass
 float32 tire_stiffness_factor
-float32 tire_stiffness_front
-float32 tire_stiffness_rear
+float32 tire_stiffness_front_per_mass
+float32 tire_stiffness_rear_per_mass
 LongitudinalPIDTuning longitudinal_tuning
 float32 steer_limit_timer
 uint8 steer_control_type
@@ -61,3 +59,8 @@ uint8 network_location
 float32 wheel_speed_factor
 bool sec_oc_required
 bool sec_oc_key_available
+float32 mass  # older openpilot only
+float32 steer_ratio_rear  # older openpilot only
+float32 rotational_inertia  # older openpilot only
+float32 tire_stiffness_front  # older openpilot only
+float32 tire_stiffness_rear  # older openpilot only

@@ -8,3 +8,4 @@ bool face_detected
 Pose pose
 int8 wheeltouch_fallback_percent
 int8 uncertain_offroad_alert_percent
+AlwaysOnSleep always_on_sleep
