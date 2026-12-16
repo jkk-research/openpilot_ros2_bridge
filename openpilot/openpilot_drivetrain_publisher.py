@@ -310,6 +310,12 @@ class OpenPilotDrivetrainPublisher(Node):
             return 0
         return 4 if self.second_panda_traffic else 0
 
+    def second_panda_found(self):
+        # Set before the rebuild, so whichever thread builds last uses both the newest carParams and this
+        self.second_panda_traffic = True
+        self.get_logger().info("CAN frames arrive on a second panda's buses")
+        self.setup_can_decoding()
+
     def second_panda_car(self, car_params):
         # The cars whose opendbc interface moves them to a second panda when its fingerprint shows traffic there.
         # Every other car stays on the first panda's buses, whatever the second one sees.
@@ -459,15 +465,18 @@ class OpenPilotDrivetrainPublisher(Node):
         return (parser, dbc_name, bus, topics), description
 
     def process_can(self, message):
+        # A second panda's buses are 4 to 7; frames the pandas sent or rejected come back from 128 and 192 on
         decoder = self.can_decoder
         if decoder is None:
+            # Until the first carParams, only look for a second panda, as opendbc's fingerprinting does, so that the
+            # first decoder is built for the right panda
+            if self.car_params is None and not self.second_panda_traffic and any(
+                    4 <= frame.src < 8 for frame in message.can):
+                self.second_panda_found()
             return
         frames = [(frame.address, frame.dat, frame.src) for frame in message.can]
-        # Buses 4 to 7; frames the pandas sent or rejected come back from 128 and 192 on
         if not self.second_panda_traffic and any(4 <= src < 8 for _, _, src in frames):
-            self.second_panda_traffic = True
-            self.get_logger().info("CAN frames arrive on a second panda's buses")
-            self.setup_can_decoding()
+            self.second_panda_found()
             decoder = self.can_decoder
             if decoder is None:
                 return

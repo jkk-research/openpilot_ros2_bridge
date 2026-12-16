@@ -20,6 +20,9 @@ from rcl_interfaces.msg import ParameterDescriptor
 
 from openpilot_ros2_bridge.msg import CanMessage
 
+GENERATED_DBC_HINT = ("On openpilot 0.11.0 and older, opendbc's *_generated DBC files only exist after a full openpilot "
+                      "build.")
+
 # Per opendbc brand, the messages its carstate.py reads the blind spot status from, over all its DBC variants.
 # Decoded on every bus they arrive on: which one depends on the car and the harness. openpilot only reads them on
 # cars it found blind spot monitoring on, but they're decoded whenever the car sends them.
@@ -167,6 +170,14 @@ class OpenPilotRadarCanPublisher(Node):
             return 0
         return 4 if self.second_panda_traffic else 0
 
+    def second_panda_found(self):
+        # Set before the rebuilds, so whichever thread builds last uses both the newest carParams and this
+        self.second_panda_traffic = True
+        self.get_logger().info("CAN frames arrive on a second panda's buses")
+        self.setup_decoding()
+        if self.blind_spot:
+            self.setup_blind_spot()
+
     def setup_blind_spot(self):
         # For the last carParams, read under the lock, so the last call builds for the newest car and bus offset
         with self.setup_lock:
@@ -187,6 +198,8 @@ class OpenPilotRadarCanPublisher(Node):
                     self.get_logger().info(f"Not decoding blind spot CAN messages: {description}")
             except ImportError as exc:
                 self.get_logger().warning(f"Blind spot CAN decoding needs opendbc's Python CAN parser: {exc}")
+            except FileNotFoundError as exc:
+                self.get_logger().error(f"Blind spot CAN decoding disabled, missing DBC: {exc}. {GENERATED_DBC_HINT}")
             except Exception as exc:
                 self.get_logger().error(f"Blind spot CAN decoding disabled: {exc}")
 
@@ -246,7 +259,7 @@ class OpenPilotRadarCanPublisher(Node):
             except ImportError as exc:
                 self.get_logger().warning(f"Radar CAN decoding needs opendbc's Python CAN parser: {exc}")
             except FileNotFoundError as exc:
-                self.get_logger().error(f"Radar CAN decoding disabled, missing DBC: {exc}")
+                self.get_logger().error(f"Radar CAN decoding disabled, missing DBC: {exc}. {GENERATED_DBC_HINT}")
             except Exception as exc:
                 self.get_logger().error(f"Radar CAN decoding disabled: {exc}")
 
@@ -299,17 +312,18 @@ class OpenPilotRadarCanPublisher(Node):
         return make_decoder(dbc_name, dbc, names, bus), description
 
     def process_can(self, message):
+        # A second panda's buses are 4 to 7; frames the pandas sent or rejected come back from 128 and 192 on
         decoders = ([self.decoder] if self.decoder is not None else []) + self.blind_spot_decoders
         if not decoders:
+            # Until the first carParams, only look for a second panda, as opendbc's fingerprinting does, so that the
+            # first decoders are built for the right panda
+            if self.car_params is None and not self.second_panda_traffic and any(
+                    4 <= frame.src < 8 for frame in message.can):
+                self.second_panda_found()
             return
         frames = [(frame.address, frame.dat, frame.src) for frame in message.can]
-        # Buses 4 to 7; frames the pandas sent or rejected come back from 128 and 192 on
         if not self.second_panda_traffic and any(4 <= src < 8 for _, _, src in frames):
-            self.second_panda_traffic = True
-            self.get_logger().info("CAN frames arrive on a second panda's buses")
-            self.setup_decoding()
-            if self.blind_spot:
-                self.setup_blind_spot()
+            self.second_panda_found()
             decoders = ([self.decoder] if self.decoder is not None else []) + self.blind_spot_decoders
         stamp = self.get_clock().now().to_msg()
         for decoder in decoders:
