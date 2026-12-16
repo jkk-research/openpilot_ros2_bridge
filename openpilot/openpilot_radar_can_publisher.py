@@ -29,7 +29,7 @@ BLIND_SPOT_CAN = {
     'ford': ['Side_Detect_L_Stat', 'Side_Detect_R_Stat'],
     'gm': ['BCMBlindSpotMonitor'],
     'honda': ['BSM_STATUS_LEFT', 'BSM_STATUS_RIGHT'],
-    # ADAS_CMD_50_50ms (CAN FD) was BLINDSPOTS_REAR_CORNERS in opendbc before openpilot 0.11
+    # ADAS_CMD_50_50ms (CAN FD) was BLINDSPOTS_REAR_CORNERS in opendbc up to openpilot 0.11.0
     'hyundai': ['LCA11', 'ADAS_CMD_50_50ms', 'BLINDSPOTS_REAR_CORNERS'],
     'mazda': ['BSM'],
     'subaru': ['BSD_RCTA'],
@@ -42,6 +42,34 @@ BLIND_SPOT_BUSES = (0, 1, 2)
 
 def brand_of(car_params):
     return str(car_params.brand if 'brand' in car_params.schema.fieldnames else car_params.carName)
+
+
+def second_panda_car(car_params):
+    # The cars whose opendbc interface moves them to a second panda when its fingerprint shows traffic there. Every
+    # other car stays on the first panda's buses, whatever the second one sees.
+    brand = brand_of(car_params)
+    flags = int(car_params.flags) if 'flags' in car_params.schema.fieldnames else 0
+    try:
+        if brand == 'hyundai':
+            from opendbc.car.hyundai.values import HyundaiFlags
+            return bool(flags & HyundaiFlags.CANFD)
+        if brand == 'honda':
+            from opendbc.car.honda.values import HondaFlags
+            return bool(flags & HondaFlags.BOSCH_CANFD)
+    except ImportError:
+        return False
+    return brand in ('ford', 'volkswagen')
+
+
+def with_panda_count(car_params, offset):
+    # opendbc's radar interfaces take the bus offset from the number of safety configs (CanBusBase), which passive
+    # mode on openpilot 0.10 cuts to one: a copy with one config per panda. Only the count matters to them.
+    pandas = offset // 4 + 1
+    if len(car_params.safetyConfigs) == pandas:
+        return car_params
+    copy = car_params.as_reader().as_builder()
+    copy.init('safetyConfigs', pandas)
+    return copy
 
 
 def make_decoder(dbc_name, dbc, names, bus):
@@ -85,8 +113,11 @@ class OpenPilotRadarCanPublisher(Node):
         # The same for the blind spot messages, one per DBC and bus
         self.blind_spot_decoders = []
         self.blind_spot_key = None
+        self.car_params = None
+        # Whether CAN frames arrived on a second panda's buses
+        self.second_panda_traffic = False
         if self.get_parameter("can_dbc").value != "auto":
-            self.setup_decoding(None, "fixed")
+            self.setup_decoding()
 
         self.cereal_threads = []
         for topic_name, handler in [
@@ -116,21 +147,34 @@ class OpenPilotRadarCanPublisher(Node):
                     self.get_logger().error(f"Failed to process {topic_name}: {exc}")
 
     def process_car_params(self, message):
-        car_params = message.carParams
+        # A copy, kept to rebuild the decoders from when the CAN frames show a second panda
+        self.car_params = message.carParams.as_builder()
         if self.get_parameter("can_dbc").value == "auto":
             # Rebuilt when the Comma reports another car
-            fields = car_params.schema.fieldnames
-            key = (str(car_params.carFingerprint), int(car_params.flags) if 'flags' in fields else 0,
-                   bool(car_params.radarUnavailable), len(car_params.safetyConfigs))
-            self.setup_decoding(car_params, key)
+            self.setup_decoding()
         if self.blind_spot:
-            self.setup_blind_spot(car_params)
+            self.setup_blind_spot()
 
-    def setup_blind_spot(self, car_params):
-        brand, fingerprint = brand_of(car_params), str(car_params.carFingerprint)
-        # opendbc's CanBusBase: with a second panda (openpilot 0.10 and older), the car's buses are numbered from 4
-        offset = 4 * max(len(car_params.safetyConfigs) - 1, 0)
+    def panda_offset(self, car_params):
+        # opendbc's CanBusBase: with a second panda (openpilot 0.10 and older, a red panda on a comma three), the cars
+        # that can use it are on that panda's buses, numbered from 4, and carParams has a safety config for each panda.
+        # In passive mode (openpilot off, or a dashcam-only car) openpilot 0.10 publishes a single config instead, and
+        # a fixed DBC has no carParams: then CAN frames on the second panda's buses tell, as in opendbc's
+        # fingerprinting.
+        if car_params is not None and not car_params.passive:
+            return 4 * max(len(car_params.safetyConfigs) - 1, 0)
+        if car_params is not None and not second_panda_car(car_params):
+            return 0
+        return 4 if self.second_panda_traffic else 0
+
+    def setup_blind_spot(self):
+        # For the last carParams, read under the lock, so the last call builds for the newest car and bus offset
         with self.setup_lock:
+            car_params = self.car_params
+            if car_params is None:
+                return
+            brand, fingerprint = brand_of(car_params), str(car_params.carFingerprint)
+            offset = self.panda_offset(car_params)
             if (brand, fingerprint, offset) == self.blind_spot_key:
                 return
             self.blind_spot_key = (brand, fingerprint, offset)
@@ -174,14 +218,27 @@ class OpenPilotRadarCanPublisher(Node):
         found = [f"{','.join(names)} ({dbc_name})" for dbc_name, (_, names) in by_dbc.items() if names]
         return decoders, f"{'; '.join(found)} on buses {','.join(map(str, buses))}"
 
-    def setup_decoding(self, car_params, key):
+    def setup_decoding(self):
+        # For the last carParams, or for a fixed radar_can_dbc without them; read under the lock, so the last call
+        # builds for the newest car and bus offset
         with self.setup_lock:
+            car_params = None
+            if self.get_parameter("can_dbc").value == "auto":
+                car_params = self.car_params
+                if car_params is None:
+                    return
+            offset = self.panda_offset(car_params)
+            key = (offset,)
+            if car_params is not None:
+                fields = car_params.schema.fieldnames
+                key += (str(car_params.carFingerprint), int(car_params.flags) if 'flags' in fields else 0,
+                        bool(car_params.radarUnavailable))
             if key == self.setup_key:
                 return
             self.setup_key = key
             self.decoder = None
             try:
-                self.decoder, description = self.build_decoder(car_params)
+                self.decoder, description = self.build_decoder(car_params, offset)
                 if self.decoder is None:
                     self.get_logger().warning(f"Not decoding radar CAN messages: {description}")
                 else:
@@ -193,7 +250,7 @@ class OpenPilotRadarCanPublisher(Node):
             except Exception as exc:
                 self.get_logger().error(f"Radar CAN decoding disabled: {exc}")
 
-    def build_decoder(self, car_params):
+    def build_decoder(self, car_params, offset):
         from opendbc.can.dbc import DBC
 
         dbc_name = self.get_parameter("can_dbc").value
@@ -212,7 +269,7 @@ class OpenPilotRadarCanPublisher(Node):
             except ModuleNotFoundError:
                 return None, f"opendbc has no radar interface for brand {brand!r}; set radar_can_dbc"
             # The parser openpilot's radard input comes from; the radar interfaces only read plain carParams fields
-            radar_parser = radar_interface(car_params).rcp
+            radar_parser = radar_interface(with_panda_count(car_params, offset)).rcp
             if radar_parser is None:
                 return None, f"openpilot reads no radar CAN messages for {fingerprint}"
             dbc_name = radar_parser.dbc_name
@@ -220,8 +277,8 @@ class OpenPilotRadarCanPublisher(Node):
             if bus < 0:
                 bus = radar_parser.bus
         elif bus < 0:
-            # The radar bus of most cars with a single panda
-            bus = 1
+            # The radar bus of most cars
+            bus = 1 + offset
 
         dbc = DBC(dbc_name)
         if messages == "default":
@@ -246,6 +303,14 @@ class OpenPilotRadarCanPublisher(Node):
         if not decoders:
             return
         frames = [(frame.address, frame.dat, frame.src) for frame in message.can]
+        # Buses 4 to 7; frames the pandas sent or rejected come back from 128 and 192 on
+        if not self.second_panda_traffic and any(4 <= src < 8 for _, _, src in frames):
+            self.second_panda_traffic = True
+            self.get_logger().info("CAN frames arrive on a second panda's buses")
+            self.setup_decoding()
+            if self.blind_spot:
+                self.setup_blind_spot()
+            decoders = ([self.decoder] if self.decoder is not None else []) + self.blind_spot_decoders
         stamp = self.get_clock().now().to_msg()
         for decoder in decoders:
             self.publish_decoded(decoder, message, frames, stamp)

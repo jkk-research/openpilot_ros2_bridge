@@ -43,7 +43,7 @@ FLOAT_TYPES = {'float', 'double', 'long double'}
 CAPNP_FLOATS = {'float32', 'float64'}
 CAPNP_INTS = {'int8', 'int16', 'int32', 'int64', 'uint8', 'uint16', 'uint32', 'uint64'}
 # Fields an older openpilot version has under another name: (struct, message field) -> that version's name
-ALIASES = {('RadarState.LeadData', 'present'): 'status'}  # openpilot 0.10
+ALIASES = {('RadarState.LeadData', 'present'): 'status'}  # openpilot 0.11.1 and older
 
 
 def snake(name):

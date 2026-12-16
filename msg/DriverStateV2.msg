@@ -11,3 +11,4 @@ float32 gpu_execution_time
 float32 wheel_on_right_prob
 DriverData left_driver_data
 DriverData right_driver_data
+float32 poor_vision_prob  # older openpilot only

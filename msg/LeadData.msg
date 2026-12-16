@@ -11,3 +11,4 @@ float32 a_lead_tau
 float32 model_prob
 bool radar
 int32 radar_track_id
+bool fcw  # older openpilot only

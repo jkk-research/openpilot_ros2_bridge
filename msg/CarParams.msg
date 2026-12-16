@@ -64,3 +64,11 @@ float32 steer_ratio_rear  # older openpilot only
 float32 rotational_inertia  # older openpilot only
 float32 tire_stiffness_front  # older openpilot only
 float32 tire_stiffness_rear  # older openpilot only
+bool enable_dsu  # older openpilot only
+bool enable_bsm  # older openpilot only
+LateralParams lateral_params  # older openpilot only
+float32 start_accel  # older openpilot only
+bool starting_state  # older openpilot only
+float32 v_ego_starting  # older openpilot only
+float32 v_ego_stopping  # older openpilot only
+float32 stopping_decel_rate  # older openpilot only

@@ -68,3 +68,4 @@ bool left_blindspot
 bool right_blindspot
 float32 fuel_gauge
 bool charging
+float32 brake  # older openpilot only

@@ -28,3 +28,5 @@ bool is_rhd
 CalibrationState rhd_calibration
 VisionPolicyState vision_policy_state
 WheeltouchPolicyState wheeltouch_policy_state
+int8 alert_count_lockout_percent  # older openpilot only
+int8 alert_time_lockout_percent  # older openpilot only

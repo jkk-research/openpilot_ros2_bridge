@@ -12,3 +12,6 @@ float32 right_blink_prob
 float32 sunglasses_prob
 float32 phone_prob
 float32 sleep_prob
+float32 occluded_prob  # older openpilot only
+float32[] ready_prob  # older openpilot only
+float32[] not_ready_prob  # older openpilot only

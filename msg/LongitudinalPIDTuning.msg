@@ -2,3 +2,6 @@
 
 float32[] ki_bp
 float32[] ki_v
+float32[] kp_bp  # older openpilot only
+float32[] kp_v  # older openpilot only
+float32 kf  # older openpilot only

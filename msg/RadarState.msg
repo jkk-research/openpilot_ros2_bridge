@@ -9,3 +9,4 @@ uint64 md_mono_time
 RadarDataError radar_errors
 LeadData lead_one
 LeadData lead_two
+uint64 car_state_mono_time  # older openpilot only

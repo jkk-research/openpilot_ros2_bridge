@@ -2,8 +2,9 @@
 """Generates msg/*.msg from openpilot's cereal schema, so the typed messages mirror openpilot's own.
 
 Field names are openpilot's in snake_case, in openpilot's order, and enums become uint8 constants.
-Deprecated fields, unions and raw Data blobs are left out. Re-run after updating openpilot, with a
-Python that has pycapnp (the bridge venv from scripts/setup_bridge_venv.sh, or openpilot's own):
+Deprecated fields, unions and raw Data blobs are left out, except the deprecated fields in LEGACY_FIELDS that older
+supported openpilot versions still fill. Re-run after updating openpilot, with a Python that has pycapnp (the bridge
+venv from scripts/setup_bridge_venv.sh, or openpilot's own):
   .venv/bin/python3 scripts/generate_msgs.py --openpilot ~/openpilot
 """
 import argparse
@@ -41,15 +42,33 @@ PRIMITIVES = {
 RESERVED = {"header", "log_mono_time", "valid"}
 # Struct names too generic to be a message type on their own; they get their parent's name in front
 GENERIC_NAMES = {"Error"}
-# Fields that older supported openpilot versions still fill, but that the newest schema only has as deprecated: kept
-# after the struct's own fields, so generating from the newest openpilot doesn't drop them for the older versions (they
-# read NaN where the running openpilot doesn't have them)
+# Fields that older supported openpilot versions still fill, but that the newest schema only keeps as deprecated (in a
+# deprecated group or with a DEPRECATED suffix) or under a new name, given as (older name, newest name). They come after
+# the struct's own fields, typed as the newest schema has them, so generating from it doesn't drop them for the older
+# versions. Where the running openpilot doesn't have one, a float reads NaN and anything else its default. A field only
+# renamed, with the same meaning, goes into ALIASES in openpilot/openpilot_typed_publisher.py instead.
 LEGACY_FIELDS = {
-    # openpilot 0.11.1 and older; newer versions fill the *PerMass values instead
-    "car.capnp:CarParams": [("float32", "mass"), ("float32", "steerRatioRear"), ("float32", "rotationalInertia"),
-                            ("float32", "tireStiffnessFront"), ("float32", "tireStiffnessRear")],
-    # openpilot 0.11.2 and older
-    "log.capnp:LongitudinalPlan": [("float32", "accelBoost")],
+    # openpilot 0.11.1 and older (enableDsu 0.10.2 and older); newer versions fill the *PerMass values instead of mass,
+    # rotational inertia and tire stiffness
+    "car.capnp:CarParams": ["mass", "steerRatioRear", ("rotationalInertia", "rotationalInertiaPerMass"),
+                            ("tireStiffnessFront", "tireStiffnessFrontPerMass"),
+                            ("tireStiffnessRear", "tireStiffnessRearPerMass"), "enableDsu", "enableBsm",
+                            "lateralParams", "startAccel", "startingState", "vEgoStarting", "vEgoStopping",
+                            "stoppingDecelRate"],
+    # openpilot 0.11.1 and older (kf only 0.10.0)
+    "car.capnp:CarParams.LongitudinalPIDTuning": ["kpBP", "kpV", "kf"],
+    # openpilot 0.11.1 and older
+    "car.capnp:CarState": ["brake"],
+    "car.capnp:RadarData.RadarPoint": ["aRel", "yvRel", "measured"],
+    "log.capnp:RadarState": ["carStateMonoTime"],
+    "log.capnp:RadarState.LeadData": ["fcw"],
+    # openpilot 0.11.1 only
+    "log.capnp:DriverMonitoringState": ["alertCountLockoutPercent", "alertTimeLockoutPercent"],
+    # openpilot 0.11.2 only
+    "log.capnp:LongitudinalPlan": ["accelBoost"],
+    # openpilot 0.10.0 (notReadyProb also 0.10.1)
+    "log.capnp:DriverStateV2": ["poorVisionProb"],
+    "log.capnp:DriverStateV2.DriverData": ["occludedProb", "readyProb", "notReadyProb"],
 }
 
 
@@ -87,16 +106,37 @@ class Generator:
             return
         self.structs[sid] = schema
         for name, f in schema.fields.items():
-            if skip_reason(name, f):
-                continue
-            if f.proto.which() == "group":
-                self.collect(f.schema)
-                continue
-            t = f.proto.slot.type
-            if t.which() == "struct":
-                self.collect(f.schema)
-            elif t.which() == "list" and t.list.elementType.which() == "struct":
-                self.collect(f.schema.elementType)
+            if not skip_reason(name, f):
+                self.collect_type(f)
+        for entry in LEGACY_FIELDS.get(schema.node.displayName, []):
+            f = self.legacy_field(schema, entry)
+            if f is not None:
+                self.collect_type(f)
+
+    def collect_type(self, f):
+        if f.proto.which() == "group":
+            self.collect(f.schema)
+            return
+        t = f.proto.slot.type
+        if t.which() == "struct":
+            self.collect(f.schema)
+        elif t.which() == "list" and t.list.elementType.which() == "struct":
+            self.collect(f.schema.elementType)
+
+    def legacy_field(self, schema, entry):
+        # Where the schema keeps a LEGACY_FIELDS entry: under its newest name, with a DEPRECATED suffix, or in a
+        # deprecated group
+        name = entry if isinstance(entry, str) else entry[1]
+        fields = schema.fields
+        for candidate in (name, name + "DEPRECATED"):
+            if candidate in fields and fields[candidate].proto.which() == "slot":
+                return fields[candidate]
+        for group_name, f in fields.items():
+            if f.proto.which() == "group" and group_name.lower().startswith("deprecated"):
+                found = self.legacy_field(f.schema, name)
+                if found is not None:
+                    return found
+        return None
 
     def has_fields(self, schema):
         # A group made only of union members or deprecated fields has nothing to mirror
@@ -192,9 +232,16 @@ class Generator:
                 raise SystemExit(f"{dn}.{name} clashes with a field every top-level message has")
             lines.append(f"{rt} {snake(name)}")
         own = {line.split()[1] for line in lines}
-        for rt, name in LEGACY_FIELDS.get(dn, []):
-            if snake(name) not in own:
-                lines.append(f"{rt} {snake(name)}  # older openpilot only")
+        for entry in LEGACY_FIELDS.get(dn, []):
+            name = entry if isinstance(entry, str) else entry[0]
+            if snake(name) in own:
+                continue
+            f = self.legacy_field(schema, entry)
+            rt = self.ros_type(name, f, constants) if f is not None else None
+            if rt is None:
+                self.skipped.append(f"{dn}.{name}: legacy field this schema doesn't have")
+                continue
+            lines.append(f"{rt} {snake(name)}  # older openpilot only")
 
         out = [f"{MARKER} {dn} by scripts/generate_msgs.py; do not edit by hand."]
         if sid in self.tops:

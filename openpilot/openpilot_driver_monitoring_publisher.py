@@ -155,11 +155,12 @@ class OpenPilotDriverMonitoringPublisher(Node):
                 self.to_float(monitoring_state.activePolicy),
                 float(monitoring_state.isRHD),
                 float(monitoring_state.lockout),
-                float(monitoring_state.lockoutCount),
-                float(monitoring_state.lockoutMinutesRemaining),
-                float(monitoring_state.alert3Count),
-                float(monitoring_state.noResponseCount),
-                float(monitoring_state.noResponseForceDecel),
+                # openpilot 0.11.2 and newer; NaN on 0.11.1
+                self.optional_float(monitoring_state, "lockoutCount"),
+                self.optional_float(monitoring_state, "lockoutMinutesRemaining"),
+                self.optional_float(monitoring_state, "alert3Count"),
+                self.optional_float(monitoring_state, "noResponseCount"),
+                self.optional_float(monitoring_state, "noResponseForceDecel"),
                 float(monitoring_state.alwaysOn),
                 float(monitoring_state.alwaysOnLockout),
                 float(monitoring_state.rhdCalibration.calibratedPercent),
@@ -182,7 +183,7 @@ class OpenPilotDriverMonitoringPublisher(Node):
                 float(vision.distractedTypes.pose),
                 float(vision.distractedTypes.eye),
                 float(vision.distractedTypes.phone),
-                self.optional_float(vision.distractedTypes, "sleep"),  # not in release-mici 0.11.2
+                self.optional_float(vision.distractedTypes, "sleep"),  # not in 0.11.1 or comma four's 0.11.2
                 float(vision.pose.pitch),
                 float(vision.pose.yaw),
                 float(vision.pose.calibrated),

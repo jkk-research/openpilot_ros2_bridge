@@ -153,11 +153,15 @@ class OpenPilotDrivetrainPublisher(Node):
         self.can_decoder = None
         self.can_description = "can=off"
         self.can_publishers = {}
-        # The car the decoder was built for; a fixed drivetrain_can_dbc is set up once, without carParams
+        # What the decoder was built for: the car and its panda bus offset. A fixed drivetrain_can_dbc is set up
+        # without carParams.
         self.can_setup_key = None
         self.can_setup_lock = threading.Lock()
+        self.car_params = None
+        # Whether CAN frames arrived on a second panda's buses
+        self.second_panda_traffic = False
         if self.get_parameter("can_dbc").value != "auto":
-            self.setup_can_decoding(None, "fixed")
+            self.setup_can_decoding()
 
         subscriptions = [
             (self.get_parameter("car_params_port").value, self.process_car_params),
@@ -268,17 +272,13 @@ class OpenPilotDrivetrainPublisher(Node):
         )
 
     def process_car_params(self, message):
-        car_params = message.carParams
-        brand = str(self.field(car_params, 'brand', 'carName', default=''))
-        fingerprint = str(car_params.carFingerprint)
-
+        # A copy, kept to rebuild the decoder from when the CAN frames show a second panda
+        car_params = message.carParams.as_builder()
         if self.publish_arrays:
             self.publish_car_params_array(car_params)
-        if self.get_parameter("can_dbc").value == "auto":
-            # Rebuilt when the Comma reports another car
-            self.setup_can_decoding(car_params, (brand, fingerprint, int(self.field(car_params, 'flags', default=0)),
-                                                 len(car_params.safetyConfigs)))
-        self.car_pub.publish(String(data=f"brand={brand} fingerprint={fingerprint} {self.can_description}"))
+        self.car_params = car_params
+        # Rebuilds the decoder when the Comma reports another car, and publishes drivetrain_car
+        self.setup_can_decoding(publish=True)
 
     def publish_car_params_array(self, car_params):
         self.publish_array(
@@ -298,32 +298,80 @@ class OpenPilotDrivetrainPublisher(Node):
             self.params_pub,
         )
 
-    def setup_can_decoding(self, car_params, key):
-        with self.can_setup_lock:
-            if key == self.can_setup_key:
-                return
-            self.can_setup_key = key
-            self.can_decoder = None
-            self.can_description = "can=off"
-            try:
-                self.can_decoder, self.can_description = self.build_can_decoder(car_params)
-            except ImportError as exc:
-                self.get_logger().warning(f"Drivetrain CAN decoding needs opendbc's Python CAN parser: {exc}")
-            except FileNotFoundError as exc:
-                self.get_logger().error(
-                    f"Drivetrain CAN decoding disabled, missing DBC: {exc}. On openpilot 0.11.0 and older, "
-                    "opendbc's *_generated DBC files only exist after a full openpilot build."
-                )
-            except Exception as exc:
-                self.get_logger().error(f"Drivetrain CAN decoding disabled: {exc}")
+    def panda_offset(self, car_params):
+        # opendbc's CanBusBase: with a second panda (openpilot 0.10 and older, a red panda on a comma three), the cars
+        # that can use it are on that panda's buses, numbered from 4, and carParams has a safety config for each panda.
+        # In passive mode (openpilot off, or a dashcam-only car) openpilot 0.10 publishes a single config instead, and
+        # a fixed DBC has no carParams: then CAN frames on the second panda's buses tell, as in opendbc's
+        # fingerprinting.
+        if car_params is not None and not car_params.passive:
+            return 4 * max(len(car_params.safetyConfigs) - 1, 0)
+        if car_params is not None and not self.second_panda_car(car_params):
+            return 0
+        return 4 if self.second_panda_traffic else 0
 
-    def default_can_bus(self, brand, config, dbc_name, car_params):
+    def second_panda_car(self, car_params):
+        # The cars whose opendbc interface moves them to a second panda when its fingerprint shows traffic there.
+        # Every other car stays on the first panda's buses, whatever the second one sees.
+        brand = str(self.field(car_params, 'brand', 'carName', default=''))
+        flags = int(self.field(car_params, 'flags', default=0))
+        try:
+            if brand == 'hyundai':
+                from opendbc.car.hyundai.values import HyundaiFlags
+                return bool(flags & HyundaiFlags.CANFD)
+            if brand == 'honda':
+                from opendbc.car.honda.values import HondaFlags
+                return bool(flags & HondaFlags.BOSCH_CANFD)
+        except ImportError:
+            return False
+        return brand in ('ford', 'volkswagen')
+
+    def setup_can_decoding(self, publish=False):
+        # For the last carParams, or for a fixed drivetrain_can_dbc without them. Under the lock, so the last call
+        # builds for the newest car and bus offset, and the latched drivetrain_car names the decoder in use.
+        with self.can_setup_lock:
+            fixed = self.get_parameter("can_dbc").value != "auto"
+            car_params = None if fixed else self.car_params
+            if fixed or car_params is not None:
+                publish = self.update_can_decoder(car_params) or publish
+            if publish and self.car_params is not None:
+                brand = str(self.field(self.car_params, 'brand', 'carName', default=''))
+                fingerprint = str(self.car_params.carFingerprint)
+                self.car_pub.publish(String(data=f"brand={brand} fingerprint={fingerprint} {self.can_description}"))
+
+    def update_can_decoder(self, car_params):
+        # Builds the decoder again if the car or the bus offset changed, and says whether it did
+        offset = self.panda_offset(car_params)
+        key = (offset,)
+        if car_params is not None:
+            key += (str(self.field(car_params, 'brand', 'carName', default='')), str(car_params.carFingerprint),
+                    int(self.field(car_params, 'flags', default=0)))
+        if key == self.can_setup_key:
+            return False
+        self.can_setup_key = key
+        self.can_decoder = None
+        self.can_description = "can=off"
+        try:
+            self.can_decoder, self.can_description = self.build_can_decoder(car_params, offset)
+        except ImportError as exc:
+            self.get_logger().warning(f"Drivetrain CAN decoding needs opendbc's Python CAN parser: {exc}")
+        except FileNotFoundError as exc:
+            self.get_logger().error(
+                f"Drivetrain CAN decoding disabled, missing DBC: {exc}. On openpilot 0.11.0 and older, "
+                "opendbc's *_generated DBC files only exist after a full openpilot build."
+            )
+        except Exception as exc:
+            self.get_logger().error(f"Drivetrain CAN decoding disabled: {exc}")
+        return True
+
+    def default_can_bus(self, brand, config, dbc_name, car_params, offset):
         if config is None:
             # Without a known car only the DBC-wide exceptions apply
-            return next((c['bus_by_dbc'][dbc_name] for c in DRIVETRAIN_CAN.values() if dbc_name in c['bus_by_dbc']), 0)
+            return offset + next((c['bus_by_dbc'][dbc_name] for c in DRIVETRAIN_CAN.values()
+                                  if dbc_name in c['bus_by_dbc']), 0)
         bus = config['bus_by_dbc'].get(dbc_name, config['bus'])
         if car_params is None:
-            return bus
+            return bus + offset
         # Same powertrain bus choices as the brands' CanBus classes in opendbc
         flags = int(self.field(car_params, 'flags', default=0))
         if brand == 'honda':
@@ -337,11 +385,9 @@ class OpenPilotDrivetrainPublisher(Node):
             bus = 1 if flags & lka_steering else 0
         elif brand == 'nissan' and car_params.carFingerprint == 'NISSAN_ALTIMA':
             bus = 1
-        # opendbc's CanBusBase: with a second panda (openpilot 0.10 and older, a red panda on a comma three), the car
-        # is on that panda's buses, numbered from 4, and carParams has one more safety config
-        return bus + 4 * max(len(car_params.safetyConfigs) - 1, 0)
+        return bus + offset
 
-    def build_can_decoder(self, car_params):
+    def build_can_decoder(self, car_params, offset):
         from opendbc.can.dbc import DBC, SignalType
         from opendbc.can.parser import CANParser
 
@@ -366,7 +412,7 @@ class OpenPilotDrivetrainPublisher(Node):
                 return None, f"can=off ({fingerprint} has no {config['role']} DBC)"
 
         if bus < 0:
-            bus = self.default_can_bus(brand, config, dbc_name, car_params)
+            bus = self.default_can_bus(brand, config, dbc_name, car_params, offset)
 
         dbc = DBC(dbc_name)
         if messages == "default":
@@ -416,9 +462,17 @@ class OpenPilotDrivetrainPublisher(Node):
         decoder = self.can_decoder
         if decoder is None:
             return
+        frames = [(frame.address, frame.dat, frame.src) for frame in message.can]
+        # Buses 4 to 7; frames the pandas sent or rejected come back from 128 and 192 on
+        if not self.second_panda_traffic and any(4 <= src < 8 for _, _, src in frames):
+            self.second_panda_traffic = True
+            self.get_logger().info("CAN frames arrive on a second panda's buses")
+            self.setup_can_decoding()
+            decoder = self.can_decoder
+            if decoder is None:
+                return
         parser, dbc_name, bus, topics = decoder
 
-        frames = [(frame.address, frame.dat, frame.src) for frame in message.can]
         stamp = self.get_clock().now().to_msg()
         for address in parser.update([(message.logMonoTime, frames)]):
             publisher, name, signals, label = topics[address]
